@@ -43,4 +43,8 @@ class User extends Authenticatable
     {
         $this->notify(new \App\Notifications\ReinitialisationMotDePasseNotification($token));
     }
+    public function demandes()
+    {
+        return $this->hasMany(Demande::class);
+    }
 }

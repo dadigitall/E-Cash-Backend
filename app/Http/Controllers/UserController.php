@@ -54,4 +54,46 @@ class UserController extends Controller
             'users' => $users,
         ]);
     }
+        public function update(Request $request, User $user)
+    {
+        $validated = $request->validate([
+            'name' => 'sometimes|required|string|max:255',
+            'email' => 'sometimes|required|email|unique:users,email,' . $user->id,
+            'telephone_whatsapp' => 'sometimes|required|regex:/^\+?[0-9]{8,15}$/',
+            'poste_id' => 'sometimes|required|exists:postes,id',
+            'entreprise_id' => 'sometimes|required|exists:entreprises,id',
+        ]);
+
+        $user->update($validated);
+
+        return response()->json([
+            'message' => 'Employé modifié avec succès.',
+            'user' => $user->fresh('poste', 'entreprise'),
+        ]);
+    }
+
+    // Supprimer un employé
+    public function destroy(Request $request, User $user)
+    {
+        if ($user->id === $request->user()->id) {
+            return response()->json([
+                'message' => 'Vous ne pouvez pas supprimer votre propre compte.',
+            ], 422);
+        }
+
+        // Empêche de supprimer un employé qui a des demandes en cours (intégrité des données)
+        $ademandesActives = $user->demandes()
+            ->whereIn('statut', ['en_attente', 'acceptee', 'preuve_envoyee'])
+            ->exists();
+
+        if ($ademandesActives) {
+            return response()->json([
+                'message' => 'Impossible de supprimer cet employé : il a des demandes actives non clôturées.',
+            ], 422);
+        }
+
+        $user->delete();
+
+        return response()->json(['message' => 'Employé supprimé avec succès.']);
+    }
 }
