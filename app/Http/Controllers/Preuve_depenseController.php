@@ -70,15 +70,16 @@ class Preuve_depenseController extends Controller
 
         return response()->json(['message' => 'Preuve rejetée. Le demandeur doit en soumettre une nouvelle.']);
     }
-    public function fichier(Preuve_depense $preuve)
+    public function fichier($id)
     {
-        $chemin = $preuve->fichier; // adaptez : nom de la colonne du chemin
+        $preuve = \App\Models\Preuve_depense::findOrFail($id);
+
+        $chemin = preg_replace('#^(public/|storage/)#', '', (string) $preuve->chemin_fichier);
 
         if (! $chemin || ! Storage::disk('public')->exists($chemin)) {
-            abort(404, 'Fichier introuvable.');
+            abort(404, 'Fichier introuvable : ' . $chemin);
         }
 
         return response()->file(Storage::disk('public')->path($chemin));
     }
-    
 }
