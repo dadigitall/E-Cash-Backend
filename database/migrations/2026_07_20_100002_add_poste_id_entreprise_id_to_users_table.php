@@ -6,9 +6,6 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
-    /**
-     * Run the migrations.
-     */
     public function up(): void
     {
         Schema::table('users', function (Blueprint $table) {
@@ -20,9 +17,9 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('users', function (Blueprint $table) {
-            $table->dropForeign('poste_id');
-            $table->dropForeign('entreprise_id');
-            $table->dropColumn('poste_id, entreprise_id');
+            $table->dropForeign(['poste_id']);
+            $table->dropForeign(['entreprise_id']);
+            $table->dropColumn(['poste_id', 'entreprise_id']);
         });
     }
 };

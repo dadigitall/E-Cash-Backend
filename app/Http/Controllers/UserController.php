@@ -2,31 +2,46 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
+use App\Models\Poste;
 use App\Models\User;
-use Illuminate\Support\Str;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
-use Illuminate\Auth\Notifications\ResetPassword;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class UserController extends Controller
 {
     // Le gestionnaire/superviseur ajoute un nouvel employé
     public function store(Request $request)
     {
+        $posteAutreId = Poste::where('slug', Poste::SLUG_AUTRE)->value('id');
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'email' => 'required|email|unique:users,email',
             'telephone_whatsapp' => 'required|regex:/^\+?[0-9]{8,15}$/',
             'poste_id' => 'required|exists:postes,id',
+            'poste_autre' => [
+                Rule::requiredIf(fn () => $posteAutreId && (int) $request->poste_id === (int) $posteAutreId),
+                'nullable',
+                'string',
+                'max:100',
+            ],
             'entreprise_id' => 'required|exists:entreprises,id',
+        ], [
+            'poste_autre.required' => 'Veuillez préciser le poste.',
         ]);
+
+        $poste = Poste::findOrFail($validated['poste_id']);
 
         $user = User::create([
             'name' => $validated['name'],
             'email' => $validated['email'],
             'telephone_whatsapp' => $validated['telephone_whatsapp'],
-            'poste_id' => $validated['poste_id'],
+            'poste_id' => $poste->id,
+            // La précision n'est enregistrée que pour le poste « Autre » (rôle : demandeur)
+            'poste_autre' => $poste->estAutre() ? trim($validated['poste_autre']) : null,
             'entreprise_id' => $validated['entreprise_id'],
             'password' => Hash::make(Str::random(40)), // mot de passe temporaire inutilisable
         ]);
@@ -36,16 +51,16 @@ class UserController extends Controller
 
         return response()->json([
             'message' => 'Employé créé. Un email a été envoyé pour définir son mot de passe.',
-            'user' => $user,
+            'user' => $user->load('poste', 'entreprise'),
         ], 201);
     }
+
     public function index(Request $request)
     {
         $users = User::with(['entreprise', 'poste'])
             ->when(
                 $request->entreprise_id,
-                fn($query) =>
-                $query->where('entreprise_id', $request->entreprise_id)
+                fn ($query) => $query->where('entreprise_id', $request->entreprise_id)
             )
             ->latest()
             ->get();
@@ -54,15 +69,38 @@ class UserController extends Controller
             'users' => $users,
         ]);
     }
-        public function update(Request $request, User $user)
+
+    public function update(Request $request, User $user)
     {
+        $posteAutreId = Poste::where('slug', Poste::SLUG_AUTRE)->value('id');
+
         $validated = $request->validate([
             'name' => 'sometimes|required|string|max:255',
             'email' => 'sometimes|required|email|unique:users,email,' . $user->id,
             'telephone_whatsapp' => 'sometimes|required|regex:/^\+?[0-9]{8,15}$/',
             'poste_id' => 'sometimes|required|exists:postes,id',
+            'poste_autre' => [
+                Rule::requiredIf(fn () => $posteAutreId
+                    && $request->has('poste_id')
+                    && (int) $request->poste_id === (int) $posteAutreId),
+                'nullable',
+                'string',
+                'max:100',
+            ],
             'entreprise_id' => 'sometimes|required|exists:entreprises,id',
+        ], [
+            'poste_autre.required' => 'Veuillez préciser le poste.',
         ]);
+
+        // Si le poste change, on recalcule la précision
+        if (array_key_exists('poste_id', $validated)) {
+            $poste = Poste::findOrFail($validated['poste_id']);
+            $validated['poste_autre'] = $poste->estAutre()
+                ? trim($validated['poste_autre'] ?? '')
+                : null;
+        } else {
+            unset($validated['poste_autre']);
+        }
 
         $user->update($validated);
 

@@ -9,8 +9,9 @@ class PosteController extends Controller
     public function index()
     {
         $postes = Poste::whereIn('role', ['demandeur', 'gestionnaire', 'superviseur'])
+            ->orderByRaw("slug = ? asc", [Poste::SLUG_AUTRE]) // « Autre » toujours en dernier
             ->orderBy('nom')
-            ->get();
+            ->get(['id', 'nom', 'slug', 'role']);
 
         return response()->json($postes);
     }

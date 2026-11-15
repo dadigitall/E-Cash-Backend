@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\Preuve_depense;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+
 
 class Preuve_depenseController extends Controller
 {
@@ -68,4 +70,15 @@ class Preuve_depenseController extends Controller
 
         return response()->json(['message' => 'Preuve rejetée. Le demandeur doit en soumettre une nouvelle.']);
     }
+    public function fichier(Preuve_depense $preuve)
+    {
+        $chemin = $preuve->fichier; // adaptez : nom de la colonne du chemin
+
+        if (! $chemin || ! Storage::disk('public')->exists($chemin)) {
+            abort(404, 'Fichier introuvable.');
+        }
+
+        return response()->file(Storage::disk('public')->path($chemin));
+    }
+    
 }

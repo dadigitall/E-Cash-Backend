@@ -2,35 +2,49 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Support\Facades\Hash;
-use App\Http\Controllers\Controller;
-use Illuminate\Validation\ValidationException;
-use Illuminate\Http\Request;
-use Illuminate\View\View;
+use App\Models\Poste;
 use App\Models\User;
-use Illuminate\Support\Facades\Password;
 use Illuminate\Auth\Events\PasswordReset;
-use Illuminate\Support\Str;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Password;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
     public function register(Request $request)
     {
+        // Id du poste « Autre » (null si le seeder n'a pas encore été lancé)
+        $posteAutreId = Poste::where('slug', Poste::SLUG_AUTRE)->value('id');
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'email' => 'required|email|unique:users,email',
             'password' => 'required|min:6|confirmed',
-            'telephone_whatsapp' => 'required|regex:/^\+?[0-9]{8,15}$/',
+            'telephone_whatsapp' => ['required', 'regex:/^\+?[0-9]{8,15}$/'],
             'poste_id' => 'required|exists:postes,id',
+            'poste_autre' => [
+                Rule::requiredIf(fn () => $posteAutreId && (int) $request->poste_id === (int) $posteAutreId),
+                'nullable',
+                'string',
+                'max:100',
+            ],
             'entreprise_id' => 'required|exists:entreprises,id',
+        ], [
+            'poste_autre.required' => 'Veuillez préciser votre poste.',
         ]);
+
+        $poste = Poste::findOrFail($validated['poste_id']);
 
         $user = User::create([
             'name' => $validated['name'],
             'email' => $validated['email'],
             'password' => Hash::make($validated['password']),
             'telephone_whatsapp' => $validated['telephone_whatsapp'],
-            'poste_id' => $validated['poste_id'],
+            'poste_id' => $poste->id,
+            // La précision n'est enregistrée que pour le poste « Autre »
+            'poste_autre' => $poste->estAutre() ? trim($validated['poste_autre']) : null,
             'entreprise_id' => $validated['entreprise_id'],
         ]);
 
@@ -38,7 +52,7 @@ class AuthController extends Controller
 
         return response()->json([
             'user' => $user,
-            'role' => $user->role,
+            'role' => $user->role, // toujours issu de poste->role (« Autre » = demandeur)
             'entreprise' => $user->entreprise?->slug,
             'token' => $user->createToken('auth_token')->plainTextToken,
         ], 201);
@@ -63,7 +77,7 @@ class AuthController extends Controller
 
         return response()->json([
             'user' => $user,
-            'role' => $user->role, // vient de l'accesseur getRoleAttribute()
+            'role' => $user->role,
             'entreprise' => $user->entreprise?->slug,
             'token' => $user->createToken('auth_token')->plainTextToken,
         ]);
@@ -72,16 +86,20 @@ class AuthController extends Controller
     public function logout(Request $request)
     {
         $request->user()->currentAccessToken()->delete();
+
         return response()->json(['message' => 'Déconnecté']);
     }
 
     public function me(Request $request)
     {
+        $user = $request->user()->load('poste', 'entreprise');
+
         return response()->json([
-            'user' => $request->user()->load('poste', 'entreprise'),
-            'role' => $request->user()->role,
+            'user' => $user,
+            'role' => $user->role,
         ]);
     }
+
     public function motDePasseOublie(Request $request)
     {
         $request->validate(['email' => 'required|email']);

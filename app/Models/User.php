@@ -17,6 +17,7 @@ class User extends Authenticatable
         'password',
         'telephone_whatsapp',
         'poste_id',
+        'poste_autre',
         'entreprise_id',
     ];
 
@@ -25,7 +26,9 @@ class User extends Authenticatable
         'remember_token',
     ];
 
-    // --- Relations à ajouter ---
+    // Ajoutés automatiquement dans le JSON renvoyé à React
+    protected $appends = ['role', 'poste_libelle'];
+
     public function poste()
     {
         return $this->belongsTo(Poste::class);
@@ -36,16 +39,31 @@ class User extends Authenticatable
         return $this->belongsTo(Entreprise::class);
     }
 
+    public function demandes()
+    {
+        return $this->hasMany(Demande::class);
+    }
+
+    // Le rôle vient TOUJOURS du poste, jamais du texte saisi
     public function getRoleAttribute()
     {
         return $this->poste?->role;
     }
+
+    // Libellé à afficher : la précision saisie si le poste est « Autre »
+    public function getPosteLibelleAttribute(): ?string
+    {
+        if (! $this->poste) {
+            return null;
+        }
+
+        return $this->poste->estAutre()
+            ? ($this->poste_autre ?: 'Autre')
+            : $this->poste->nom;
+    }
+
     public function sendPasswordResetNotification($token)
     {
         $this->notify(new \App\Notifications\ReinitialisationMotDePasseNotification($token));
-    }
-    public function demandes()
-    {
-        return $this->hasMany(Demande::class);
     }
 }
