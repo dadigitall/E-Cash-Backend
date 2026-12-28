@@ -15,13 +15,11 @@ use Illuminate\Support\Facades\DB;
 
 class DemandeController extends Controller
 {
-    private const STATUTS_ACTIFS = ['en_attente', 'acceptee', 'preuve_envoyee'];
-
     // Le demandeur crée une nouvelle demande
     public function store(Request $request, WhatsappService $whatsapp)
     {
         $demandeActive = Demande::where('user_id', $request->user()->id)
-            ->whereIn('statut', self::STATUTS_ACTIFS)
+            ->whereIn('statut', Demande::STATUTS_ACTIFS)
             ->exists();
 
         if ($demandeActive) {
@@ -228,7 +226,12 @@ class DemandeController extends Controller
                     'chemin_fichier' => $chemin,
                     'montant_declare' => $validated['montant_reel'],
                     'soumis_par' => $request->user()->id,
+                    'soumis_at' => now(),
                     'statut' => 'en_attente_verification',
+                    // Nouvel envoi : on efface la trace du refus précédent
+                    'verifie_par' => null,
+                    'verifie_at' => null,
+                    'commentaire' => null,
                 ]
             );
         });

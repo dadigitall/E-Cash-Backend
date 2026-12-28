@@ -37,7 +37,7 @@ class Approvisionnement extends Model
     // "enregistre_par" ne suit pas la convention ("administrateur_id") : colonne précisée
     public function enregistrePar(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'enregistre_par');
+        return $this->belongsTo(User::class, 'enregistre_par')->withTrashed();
     }
 
     // Ligne(s) correspondante(s) dans le journal général

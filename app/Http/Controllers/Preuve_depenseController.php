@@ -28,12 +28,20 @@ class Preuve_depenseController extends Controller
             return response()->json(['message' => 'Cette preuve a déjà été traitée.'], 422);
         }
 
-        DB::transaction(function () use ($preuve, $request) {
-            $demande = $preuve->demande;
-            $depense = $demande->depense;
+        $demande = $preuve->demande;
+        $depense = $demande->depense;
+        // Écart avec la somme réellement sortie de la caisse
+        $ecart = $depense ? round($preuve->montant_declare - $depense->montant_reel, 2) : 0;
 
-            $ecart = $preuve->montant_declare - $demande->montant_estime;
-            if ($depense && $ecart != 0) {
+        if ($ecart > 0 && $depense->caisse->solde < $ecart) {
+            return response()->json([
+                'message' => 'Solde insuffisant : la ' . $depense->caisse->nom . ' ne peut pas couvrir le dépassement de '
+                    . number_format($ecart, 0, ',', ' ') . ' FCFA. Approvisionnez-la avant de valider.',
+            ], 422);
+        }
+
+        DB::transaction(function () use ($preuve, $request, $demande, $depense, $ecart) {
+            if ($ecart != 0) {
                 $depense->update(['montant_reel' => $preuve->montant_declare]);
                 $depense->caisse()->decrement('solde', $ecart);
             }
@@ -47,7 +55,7 @@ class Preuve_depenseController extends Controller
             $demande->update(['statut' => 'terminee']);
         });
 
-        $preuve->demande->user->notify(new \App\Notifications\DemandeValideeNotification($preuve->demande));
+        $demande->user->notify(new \App\Notifications\PreuveValideeNotification($demande));
 
         return response()->json(['message' => 'Preuve validée, mission terminée.']);
     }

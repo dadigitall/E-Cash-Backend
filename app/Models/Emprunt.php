@@ -45,6 +45,6 @@ class Emprunt extends Model
     }
     public function enregistrePar(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'enregistre_par');
+        return $this->belongsTo(User::class, 'enregistre_par')->withTrashed();
     }
 }

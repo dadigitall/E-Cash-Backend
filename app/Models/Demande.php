@@ -10,6 +10,9 @@ class Demande extends Model
 {
     protected $table = 'demandes';
 
+    // Tant qu'une demande est dans un de ces statuts, l'argent n'est pas justifié
+    public const STATUTS_ACTIFS = ['en_attente', 'acceptee', 'preuve_envoyee', 'preuve_rejetee'];
+
     protected $fillable = [
         'user_id',
         'entreprise_id',
@@ -21,7 +24,7 @@ class Demande extends Model
 
     public function user(): BelongsTo
     {
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(User::class)->withTrashed();
     }
 
     public function entreprise(): BelongsTo

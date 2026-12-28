@@ -10,7 +10,10 @@ class ReinitialisationMotDePasseNotification extends Notification
 {
     use Queueable;
 
-    public function __construct(protected string $token) {}
+    public function __construct(
+        protected string $token,
+        protected bool $reinitialisation = false,
+    ) {}
 
     public function via(object $notifiable): array
     {
@@ -19,13 +22,14 @@ class ReinitialisationMotDePasseNotification extends Notification
 
     public function toMail(object $notifiable): MailMessage
     {
-        $url = rtrim(config('app.frontend_url'), '/') . '/definir-mot-de-passe?token=' . $this->token . '&email=' . urlencode($notifiable->email);
+        $url = rtrim(config('app.frontend_url'), '/') . '/definir-mot-de-passe?token=' . $this->token . '&email=' . urlencode($notifiable->email)
+            . ($this->reinitialisation ? '&mode=reset' : '');
 
         return (new MailMessage)
             ->subject('Définissez votre mot de passe — E-kash')
             ->greeting('Bonjour ' . $notifiable->name)
             ->line('Cliquez sur le bouton ci-dessous pour définir votre mot de passe.')
             ->action('Définir mon mot de passe', $url)
-            ->line('Ce lien expire dans 60 minutes.');
+            ->line('Ce lien expire dans ' . config('auth.passwords.users.expire') . ' minutes.');
     }
 }

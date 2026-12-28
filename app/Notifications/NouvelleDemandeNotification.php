@@ -40,7 +40,7 @@ class NouvelleDemandeNotification extends Notification
             ->line($this->demande->user->name . ' a soumis une nouvelle demande.')
             ->line('Motif : ' . $this->demande->motif)
             ->line('Montant estimé : ' . number_format($this->demande->montant_estime, 0, ',', ' ') . ' FCFA')
-            ->action('Voir la demande', url('/demandes/' . $this->demande->id))
+            ->action('Voir la demande', rtrim(config('app.frontend_url'), '/') . '/dashboard')
             ->line('Merci de traiter cette demande dans les meilleurs délais.');
     }
 

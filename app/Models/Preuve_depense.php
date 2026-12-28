@@ -27,11 +27,11 @@ class Preuve_depense extends Model
 
     public function soumisPar()
     {
-        return $this->belongsTo(User::class, 'soumis_par');
+        return $this->belongsTo(User::class, 'soumis_par')->withTrashed();
     }
 
     public function verifiePar()
     {
-        return $this->belongsTo(User::class, 'verifie_par');
+        return $this->belongsTo(User::class, 'verifie_par')->withTrashed();
     }
 }

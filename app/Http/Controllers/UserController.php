@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Demande;
 use App\Models\Poste;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -19,7 +20,8 @@ class UserController extends Controller
 
         $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'email' => 'required|email|unique:users,email',
+            // Un employé retiré peut être réembauché avec la même adresse
+            'email' => ['required', 'email', Rule::unique('users', 'email')->whereNull('deleted_at')],
             'telephone_whatsapp' => 'required|regex:/^\+?[0-9]{8,15}$/',
             'poste_id' => 'required|exists:postes,id',
             'poste_autre' => [
@@ -35,7 +37,7 @@ class UserController extends Controller
 
         $poste = Poste::findOrFail($validated['poste_id']);
 
-        $user = User::create([
+        $donnees = [
             'name' => $validated['name'],
             'email' => $validated['email'],
             'telephone_whatsapp' => $validated['telephone_whatsapp'],
@@ -44,7 +46,16 @@ class UserController extends Controller
             'poste_autre' => $poste->estAutre() ? trim($validated['poste_autre']) : null,
             'entreprise_id' => $validated['entreprise_id'],
             'password' => Hash::make(Str::random(40)), // mot de passe temporaire inutilisable
-        ]);
+        ];
+
+        $user = User::onlyTrashed()->where('email', $validated['email'])->first();
+
+        if ($user) {
+            $user->restore();
+            $user->forceFill([...$donnees, 'password_set_at' => null])->save();
+        } else {
+            $user = User::create($donnees);
+        }
 
         // Envoie le lien de définition de mot de passe (même mécanisme que "mot de passe oublié")
         Password::sendResetLink(['email' => $user->email]);
@@ -77,7 +88,7 @@ class UserController extends Controller
         $validated = $request->validate([
             'name' => 'sometimes|required|string|max:255',
             'email' => 'sometimes|required|email|unique:users,email,' . $user->id,
-            'telephone_whatsapp' => 'sometimes|required|regex:/^\+?[0-9]{8,15}$/',
+            'telephone_whatsapp' => 'sometimes|nullable|regex:/^\+?[0-9]{8,15}$/',
             'poste_id' => 'sometimes|required|exists:postes,id',
             'poste_autre' => [
                 Rule::requiredIf(fn () => $posteAutreId
@@ -121,7 +132,7 @@ class UserController extends Controller
 
         // Empêche de supprimer un employé qui a des demandes en cours (intégrité des données)
         $ademandesActives = $user->demandes()
-            ->whereIn('statut', ['en_attente', 'acceptee', 'preuve_envoyee'])
+            ->whereIn('statut', Demande::STATUTS_ACTIFS)
             ->exists();
 
         if ($ademandesActives) {
@@ -130,6 +141,8 @@ class UserController extends Controller
             ], 422);
         }
 
+        // Désactivation : l'historique financier de l'employé est conservé
+        $user->tokens()->delete();
         $user->delete();
 
         return response()->json(['message' => 'Employé supprimé avec succès.']);

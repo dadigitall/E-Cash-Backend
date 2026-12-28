@@ -12,6 +12,7 @@ use Barryvdh\DomPDF\Facade\Pdf;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 
 class RapportController extends Controller
 {
@@ -133,7 +134,7 @@ class RapportController extends Controller
     private function recupererDemandesFiltrees(Request $request)
     {
         $validated = $request->validate([
-            'periode' => 'nullable|in:jour,semaine,mois,personnalise',
+            'periode' => 'nullable|in:jour,semaine,mois,annee,tout,personnalise',
             'date_debut' => 'nullable|date',
             'date_fin' => 'nullable|date|after_or_equal:date_debut',
             'entreprise_id' => 'nullable|exists:entreprises,id',
@@ -165,7 +166,7 @@ class RapportController extends Controller
     {
         $validated = $request->validate([
             'type_mouvement' => 'nullable|in:entrees,sorties,tout',
-            'periode' => 'nullable|in:jour,semaine,mois,personnalise',
+            'periode' => 'nullable|in:jour,semaine,mois,annee,tout,personnalise',
             'date_debut' => 'nullable|date',
             'date_fin' => 'nullable|date|after_or_equal:date_debut',
             'entreprise_id' => 'nullable|exists:entreprises,id',
@@ -175,17 +176,60 @@ class RapportController extends Controller
         $type = $validated['type_mouvement'] ?? 'tout';
         [$debut, $fin] = $this->resoudrePeriode($validated);
 
+        $mouvements = $this->ajouterSoldes($this->collecterMouvements(
+            $type,
+            $debut,
+            $fin,
+            $validated['caisse_id'] ?? null,
+            $validated['entreprise_id'] ?? null,
+        ));
+
+        return [$mouvements, $debut, $fin, $type];
+    }
+
+    // Solde de la caisse après chaque mouvement, reconstitué à partir du solde actuel
+    // et de TOUT son historique (les filtres ne doivent pas fausser le calcul).
+    private function ajouterSoldes(Collection $mouvements): Collection
+    {
+        $soldes = Caisse::pluck('solde', 'id')->map(fn($s) => (float) $s)->all();
+        $soldeApres = [];
+
+        foreach ($this->trier($this->collecterMouvements('tout')) as $m) {
+            $soldeApres[$m['ref']] = round($soldes[$m['caisse_id']], 2);
+            $soldes[$m['caisse_id']] -= ($m['type'] === 'entree' ? 1 : -1) * (float) $m['montant'];
+        }
+
+        return $this->trier($mouvements)
+            ->map(fn($m) => [...$m, 'solde_apres' => $soldeApres[$m['ref']]]);
+    }
+
+    // Du plus récent au plus ancien, avec un ordre stable à date égale
+    private function trier(Collection $mouvements): Collection
+    {
+        return $mouvements->sortBy([['date', 'desc'], ['ref', 'desc']])->values();
+    }
+
+    private function collecterMouvements(
+        string $type,
+        ?Carbon $debut = null,
+        ?Carbon $fin = null,
+        $caisseId = null,
+        $entrepriseId = null,
+    ): Collection {
         $mouvements = collect();
+        $periode = fn(string $colonne) => fn($q) => $debut ? $q->whereBetween($colonne, [$debut, $fin]) : $q;
 
         if (in_array($type, ['sorties', 'tout'])) {
             $depenses = Depense::with('demande.user', 'caisse.entreprise')
-                ->whereBetween('date_depense', [$debut, $fin])
-                ->when($request->caisse_id, fn($q) => $q->where('caisse_id', $request->caisse_id))
-                ->when($request->entreprise_id, fn($q) => $q->whereHas('caisse', fn($q2) => $q2->where('entreprise_id', $request->entreprise_id)))
+                ->where($periode('date_depense'))
+                ->when($caisseId, fn($q) => $q->where('caisse_id', $caisseId))
+                ->when($entrepriseId, fn($q) => $q->whereHas('caisse', fn($q2) => $q2->where('entreprise_id', $entrepriseId)))
                 ->get()
                 ->map(fn($d) => [
                     'type' => 'sortie',
                     'categorie' => 'depense',
+                    'ref' => 'depense:' . $d->id,
+                    'caisse_id' => $d->caisse_id,
                     'date' => $d->date_depense,
                     'caisse' => $d->caisse->nom,
                     'montant' => $d->montant_reel,
@@ -195,13 +239,15 @@ class RapportController extends Controller
                 ]);
 
             $empruntsDonnes = Emprunt::with('caissePreteuse.entreprise', 'caisseEmprunteuse')
-                ->whereBetween('date_emprunt', [$debut, $fin])
-                ->when($request->caisse_id, fn($q) => $q->where('caisse_preteuse_id', $request->caisse_id))
-                ->when($request->entreprise_id, fn($q) => $q->whereHas('caissePreteuse', fn($q2) => $q2->where('entreprise_id', $request->entreprise_id)))
+                ->where($periode('date_emprunt'))
+                ->when($caisseId, fn($q) => $q->where('caisse_preteuse_id', $caisseId))
+                ->when($entrepriseId, fn($q) => $q->whereHas('caissePreteuse', fn($q2) => $q2->where('entreprise_id', $entrepriseId)))
                 ->get()
                 ->map(fn($e) => [
                     'type' => 'sortie',
                     'categorie' => 'emprunt_donne',
+                    'ref' => 'emprunt_donne:' . $e->id,
+                    'caisse_id' => $e->caisse_preteuse_id,
                     'date' => $e->date_emprunt,
                     'caisse' => $e->caissePreteuse->nom,
                     'montant' => $e->montant,
@@ -212,13 +258,15 @@ class RapportController extends Controller
 
             $remboursementsPayes = Emprunt::with('caisseEmprunteuse.entreprise', 'caissePreteuse')
                 ->whereNotNull('date_remboursement')
-                ->whereBetween('date_remboursement', [$debut, $fin])
-                ->when($request->caisse_id, fn($q) => $q->where('caisse_emprunteuse_id', $request->caisse_id))
-                ->when($request->entreprise_id, fn($q) => $q->whereHas('caisseEmprunteuse', fn($q2) => $q2->where('entreprise_id', $request->entreprise_id)))
+                ->where($periode('date_remboursement'))
+                ->when($caisseId, fn($q) => $q->where('caisse_emprunteuse_id', $caisseId))
+                ->when($entrepriseId, fn($q) => $q->whereHas('caisseEmprunteuse', fn($q2) => $q2->where('entreprise_id', $entrepriseId)))
                 ->get()
                 ->map(fn($e) => [
                     'type' => 'sortie',
                     'categorie' => 'remboursement_paye',
+                    'ref' => 'remboursement_paye:' . $e->id,
+                    'caisse_id' => $e->caisse_emprunteuse_id,
                     'date' => $e->date_remboursement,
                     'caisse' => $e->caisseEmprunteuse->nom,
                     'montant' => $e->montant,
@@ -232,13 +280,15 @@ class RapportController extends Controller
 
         if (in_array($type, ['entrees', 'tout'])) {
             $approvisionnements = Approvisionnement::with('caisse.entreprise')
-                ->whereBetween('date_approvisionnement', [$debut, $fin])
-                ->when($request->caisse_id, fn($q) => $q->where('caisse_id', $request->caisse_id))
-                ->when($request->entreprise_id, fn($q) => $q->whereHas('caisse', fn($q2) => $q2->where('entreprise_id', $request->entreprise_id)))
+                ->where($periode('date_approvisionnement'))
+                ->when($caisseId, fn($q) => $q->where('caisse_id', $caisseId))
+                ->when($entrepriseId, fn($q) => $q->whereHas('caisse', fn($q2) => $q2->where('entreprise_id', $entrepriseId)))
                 ->get()
                 ->map(fn($a) => [
                     'type' => 'entree',
                     'categorie' => 'approvisionnement',
+                    'ref' => 'approvisionnement:' . $a->id,
+                    'caisse_id' => $a->caisse_id,
                     'date' => $a->date_approvisionnement,
                     'caisse' => $a->caisse->nom,
                     'montant' => $a->montant,
@@ -247,13 +297,15 @@ class RapportController extends Controller
                     'detail_source' => $this->construireDetailSource($a),
                 ]);
             $empruntsRecus = Emprunt::with('caisseEmprunteuse.entreprise', 'caissePreteuse')
-                ->whereBetween('date_emprunt', [$debut, $fin])
-                ->when($request->caisse_id, fn($q) => $q->where('caisse_emprunteuse_id', $request->caisse_id))
-                ->when($request->entreprise_id, fn($q) => $q->whereHas('caisseEmprunteuse', fn($q2) => $q2->where('entreprise_id', $request->entreprise_id)))
+                ->where($periode('date_emprunt'))
+                ->when($caisseId, fn($q) => $q->where('caisse_emprunteuse_id', $caisseId))
+                ->when($entrepriseId, fn($q) => $q->whereHas('caisseEmprunteuse', fn($q2) => $q2->where('entreprise_id', $entrepriseId)))
                 ->get()
                 ->map(fn($e) => [
                     'type' => 'entree',
                     'categorie' => 'emprunt_recu',
+                    'ref' => 'emprunt_recu:' . $e->id,
+                    'caisse_id' => $e->caisse_emprunteuse_id,
                     'date' => $e->date_emprunt,
                     'caisse' => $e->caisseEmprunteuse->nom,
                     'montant' => $e->montant,
@@ -264,13 +316,15 @@ class RapportController extends Controller
 
             $remboursementsRecus = Emprunt::with('caissePreteuse.entreprise', 'caisseEmprunteuse')
                 ->whereNotNull('date_remboursement')
-                ->whereBetween('date_remboursement', [$debut, $fin])
-                ->when($request->caisse_id, fn($q) => $q->where('caisse_preteuse_id', $request->caisse_id))
-                ->when($request->entreprise_id, fn($q) => $q->whereHas('caissePreteuse', fn($q2) => $q2->where('entreprise_id', $request->entreprise_id)))
+                ->where($periode('date_remboursement'))
+                ->when($caisseId, fn($q) => $q->where('caisse_preteuse_id', $caisseId))
+                ->when($entrepriseId, fn($q) => $q->whereHas('caissePreteuse', fn($q2) => $q2->where('entreprise_id', $entrepriseId)))
                 ->get()
                 ->map(fn($e) => [
                     'type' => 'entree',
                     'categorie' => 'remboursement_recu',
+                    'ref' => 'remboursement_recu:' . $e->id,
+                    'caisse_id' => $e->caisse_preteuse_id,
                     'date' => $e->date_remboursement,
                     'caisse' => $e->caissePreteuse->nom,
                     'montant' => $e->montant,
@@ -282,9 +336,7 @@ class RapportController extends Controller
             $mouvements = $mouvements->merge($approvisionnements)->merge($empruntsRecus)->merge($remboursementsRecus);
         }
 
-        $mouvements = $mouvements->sortByDesc('date')->values();
-
-        return [$mouvements, $debut, $fin, $type];
+        return $mouvements;
     }
 
     private function resoudrePeriode(array $validated): array
@@ -294,6 +346,8 @@ class RapportController extends Controller
         return match ($periode) {
             'jour' => [Carbon::today(), Carbon::today()->endOfDay()],
             'semaine' => [Carbon::now()->startOfWeek(), Carbon::now()->endOfWeek()],
+            'annee' => [Carbon::now()->startOfYear(), Carbon::now()->endOfYear()],
+            'tout' => [Carbon::create(2000, 1, 1), Carbon::now()->endOfDay()],
             'personnalise' => [
                 Carbon::parse($validated['date_debut'] ?? Carbon::now()->startOfMonth()),
                 Carbon::parse($validated['date_fin'] ?? Carbon::now())->endOfDay(),

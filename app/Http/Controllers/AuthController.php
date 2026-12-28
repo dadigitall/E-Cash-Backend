@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Poste;
 use App\Models\User;
+use App\Notifications\ReinitialisationMotDePasseNotification;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -104,11 +105,17 @@ class AuthController extends Controller
     {
         $request->validate(['email' => 'required|email']);
 
-        $statut = Password::sendResetLink($request->only('email'));
+        $statut = Password::sendResetLink($request->only('email'), function (User $user, string $token) {
+            $user->notify(new ReinitialisationMotDePasseNotification($token, reinitialisation: true));
+        });
 
         return $statut === Password::RESET_LINK_SENT
             ? response()->json(['message' => 'Lien de réinitialisation envoyé par email.'])
-            : response()->json(['message' => 'Impossible d\'envoyer le lien.'], 422);
+            : response()->json([
+                'message' => $statut === Password::RESET_THROTTLED
+                    ? 'Un lien vient déjà d\'être envoyé. Patientez une minute avant de réessayer.'
+                    : 'Impossible d\'envoyer le lien.',
+            ], 422);
     }
 
     public function reinitialiserMotDePasse(Request $request)
