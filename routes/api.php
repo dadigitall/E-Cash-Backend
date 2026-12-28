@@ -10,6 +10,7 @@ use App\Http\Controllers\Preuve_depenseController;
 use App\Http\Controllers\EntrepriseController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\PosteController;
+use App\Http\Controllers\JournalController;
 
 // Routes publiques (pas besoin d'être connecté)
 
@@ -24,7 +25,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
 
-    Route::middleware('role:demandeur')->group(function () {
+    // La secrétaire (gestionnaire) peut aussi faire ses propres demandes
+    Route::middleware('role:demandeur,gestionnaire')->group(function () {
         Route::post('/demandes', [DemandeController::class, 'store']);
         Route::get('/demandes/mes-demandes', [DemandeController::class, 'mesDemandes']);
         Route::post('/demandes/{demande}/preuve', [DemandeController::class, 'soumettrePreuve']);
@@ -39,11 +41,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/preuves/en-attente', [Preuve_depenseController::class, 'enAttente']);
         Route::post('/preuves/{preuve}/valider', [Preuve_depenseController::class, 'valider']);
         Route::post('/preuves/{preuve}/rejeter', [Preuve_depenseController::class, 'rejeter']);
-        Route::get('/preuves/{preuve}/fichier', [Preuve_depenseController::class, 'fichier']);
     });
+
+    // Accès contrôlé dans le contrôleur : gestionnaire, superviseur ou auteur de la demande
+    Route::get('/preuves/{preuve}/fichier', [Preuve_depenseController::class, 'fichier']);
 
     Route::middleware('role:superviseur,gestionnaire')->group(function () {
         Route::get('/demandes/historique', [DemandeController::class, 'historique']);
+        Route::get('/journal', [JournalController::class, 'index']);
 
         Route::get('/emprunts', [EmpruntController::class, 'index']);
         Route::post('/emprunts', [EmpruntController::class, 'store']);

@@ -20,6 +20,11 @@ class Preuve_depense extends Model
         'commentaire',
     ];
 
+    protected $casts = [
+        'soumis_at' => 'datetime',
+        'verifie_at' => 'datetime',
+    ];
+
     public function demande()
     {
         return $this->belongsTo(Demande::class);

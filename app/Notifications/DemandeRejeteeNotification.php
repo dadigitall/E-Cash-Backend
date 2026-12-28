@@ -20,10 +20,13 @@ class DemandeRejeteeNotification extends Notification
 
     public function toMail(object $notifiable): MailMessage
     {
+        $motif = $this->demande->commentaire_validation;
+
         return (new MailMessage)
             ->subject('Votre demande a été rejetée')
             ->greeting('Bonjour ' . $notifiable->name)
             ->line('Votre demande "' . $this->demande->motif . '" a été rejetée.')
+            ->lineIf((bool) $motif, 'Raison : ' . $motif)
             ->line('Montant demandé : ' . number_format($this->demande->montant_estime, 0, ',', ' ') . ' FCFA')
             ->line('Contactez le gestionnaire pour plus de détails si nécessaire.');
     }

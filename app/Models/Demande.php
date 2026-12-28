@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Demande extends Model
@@ -20,6 +21,25 @@ class Demande extends Model
         'montant_estime',
         'statut',
         'commentaire_validation',
+        'decide_par',
+        'decide_at',
+    ];
+
+    protected $casts = [
+        'user_id' => 'integer',
+        'entreprise_id' => 'integer',
+        'decide_at' => 'datetime',
+    ];
+
+    // Tout ce qu'il faut pour raconter la vie d'une demande (historique)
+    public const RELATIONS_SUIVI = [
+        'user',
+        'entreprise',
+        'depense.caisse',
+        'depense.enregistrePar:id,name',
+        'preuve',
+        'preuves.verifiePar:id,name',
+        'decidePar:id,name',
     ];
 
     public function user(): BelongsTo
@@ -37,8 +57,21 @@ class Demande extends Model
         return $this->hasOne(Depense::class);
     }
 
+    // Le dernier justificatif envoyé
     public function preuve(): HasOne
     {
-        return $this->hasOne(Preuve_depense::class);
+        return $this->hasOne(Preuve_depense::class)->latestOfMany();
+    }
+
+    // Tous les envois, refusés compris
+    public function preuves(): HasMany
+    {
+        return $this->hasMany(Preuve_depense::class)->orderBy('id');
+    }
+
+    // Auteur du refus ou de la clôture sans justificatif
+    public function decidePar(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'decide_par')->withTrashed();
     }
 }

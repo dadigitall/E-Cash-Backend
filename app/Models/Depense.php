@@ -34,6 +34,11 @@ class Depense extends Model
         return $this->belongsTo(Caisse::class);
     }
 
+    public function enregistrePar(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'enregistre_par')->withTrashed();
+    }
+
     public function historique(): MorphMany
     {
         return $this->morphMany(Historique::class, 'mouvement');

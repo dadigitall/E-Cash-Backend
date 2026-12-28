@@ -30,6 +30,18 @@ class User extends Authenticatable
     // Ajoutés automatiquement dans le JSON renvoyé à React
     protected $appends = ['role', 'poste_libelle'];
 
+    // Les gestionnaires de l'entreprise ; à défaut tous, car leur tableau de bord couvre les deux entreprises
+    public static function gestionnairesAPrevenir(int $entrepriseId, int $sauf)
+    {
+        $tous = static::whereHas('poste', fn($q) => $q->where('role', 'gestionnaire'))
+            ->where('id', '!=', $sauf)
+            ->get();
+
+        $deLEntreprise = $tous->where('entreprise_id', $entrepriseId);
+
+        return $deLEntreprise->isNotEmpty() ? $deLEntreprise : $tous;
+    }
+
     public function poste()
     {
         return $this->belongsTo(Poste::class);

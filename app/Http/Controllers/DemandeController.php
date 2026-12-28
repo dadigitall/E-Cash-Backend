@@ -10,8 +10,10 @@ use App\Models\User;
 use App\Notifications\NouvelleDemandeNotification;
 use App\Notifications\DemandeValideeNotification;
 use App\Notifications\DemandeRejeteeNotification;
+use App\Notifications\PreuveSoumiseNotification;
 use App\Services\WhatsappService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 class DemandeController extends Controller
 {
@@ -41,12 +43,9 @@ class DemandeController extends Controller
             'statut' => 'en_attente',
         ]);
 
-        $gestionnaires = User::whereHas('poste', fn($q) => $q->where('role', 'gestionnaire'))
-            ->where('entreprise_id', $demande->entreprise_id)
-            ->get();
-
-        foreach ($gestionnaires as $gestionnaire) {
-            $gestionnaire->notify(new NouvelleDemandeNotification($demande));
+        // Un e-mail qui échoue ne doit pas faire croire que la demande n'est pas enregistrée
+        foreach (User::gestionnairesAPrevenir($demande->entreprise_id, $request->user()->id) as $gestionnaire) {
+            rescue(fn() => $gestionnaire->notify(new NouvelleDemandeNotification($demande)));
 
             if ($gestionnaire->telephone_whatsapp) {
                 $whatsapp->envoyer(
@@ -63,7 +62,7 @@ class DemandeController extends Controller
     // Le demandeur consulte l'historique de ses propres demandes
     public function mesDemandes(Request $request)
     {
-        $demandes = Demande::with('depense', 'preuve')
+        $demandes = Demande::with(Demande::RELATIONS_SUIVI)
             ->where('user_id', $request->user()->id)
             ->latest()
             ->paginate(10); // 10 demandes par page
@@ -73,21 +72,29 @@ class DemandeController extends Controller
     // Le gestionnaire liste les demandes à traiter
     public function enAttente()
     {
-        $demandes = Demande::with('user', 'entreprise')
-            ->whereIn('statut', ['en_attente', 'acceptee'])
+        // « preuve_rejetee » reste visible : on attend un nouvel envoi, ou on clôture sans justificatif
+        $demandes = Demande::with('user', 'entreprise', 'preuve')
+            ->whereIn('statut', ['en_attente', 'acceptee', 'preuve_rejetee'])
             ->latest()
             ->paginate(20); // Pagination pour éviter de surcharger la réponse
 
         return response()->json($demandes);
     }
-    public function historique()
+    public function historique(Request $request)
     {
-        $demandes = Demande::with([
-            'user',
-            'entreprise',
-            'depense',
-            'preuve',
-        ])
+        $filtres = $request->validate([
+            'statut' => 'nullable|string|max:30',
+            'entreprise_id' => 'nullable|integer',
+            'recherche' => 'nullable|string|max:100',
+        ]);
+
+        $demandes = Demande::with(Demande::RELATIONS_SUIVI)
+            ->when($filtres['statut'] ?? null, fn($q, $statut) => $q->where('statut', $statut))
+            ->when($filtres['entreprise_id'] ?? null, fn($q, $id) => $q->where('entreprise_id', $id))
+            ->when($filtres['recherche'] ?? null, fn($q, $mot) => $q->where(
+                fn($w) => $w->where('motif', 'like', "%{$mot}%")
+                    ->orWhereHas('user', fn($u) => $u->where('name', 'like', "%{$mot}%"))
+            ))
             ->latest()
             ->paginate(10);
 
@@ -134,7 +141,7 @@ class DemandeController extends Controller
             $caisse->decrement('solde', $demande->montant_estime);
         });
 
-        $demande->user->notify(new DemandeValideeNotification($demande));
+        rescue(fn() => $demande->user->notify(new DemandeValideeNotification($demande)));
 
         if ($demande->user->telephone_whatsapp) {
             $whatsapp->envoyer(
@@ -150,7 +157,7 @@ class DemandeController extends Controller
     }
     public function validerSansPreuve(Request $request, Demande $demande, WhatsappService $whatsapp)
     {
-        if ($demande->statut !== 'acceptee') {
+        if (!in_array($demande->statut, ['acceptee', 'preuve_rejetee'])) {
             return response()->json([
                 'message' => 'Cette demande doit d\'abord être acceptée avant de pouvoir être clôturée sans preuve.',
             ], 422);
@@ -163,6 +170,8 @@ class DemandeController extends Controller
         $demande->update([
             'statut' => 'terminee',
             'commentaire_validation' => $validated['commentaire_validation'],
+            'decide_par' => $request->user()->id,
+            'decide_at' => now(),
         ]);
 
         if ($demande->user->telephone_whatsapp) {
@@ -184,9 +193,16 @@ class DemandeController extends Controller
             return response()->json(['message' => 'Cette demande a déjà été traitée.'], 422);
         }
 
-        $demande->update(['statut' => 'rejetee', 'commentaire_validation' => $request->commentaire_validation]);
+        $validated = $request->validate(['commentaire_validation' => 'nullable|string|max:1000']);
 
-        $demande->user->notify(new DemandeRejeteeNotification($demande));
+        $demande->update([
+            'statut' => 'rejetee',
+            'commentaire_validation' => $validated['commentaire_validation'] ?? null,
+            'decide_par' => $request->user()->id,
+            'decide_at' => now(),
+        ]);
+
+        rescue(fn() => $demande->user->notify(new DemandeRejeteeNotification($demande)));
 
         if ($demande->user->telephone_whatsapp) {
             $whatsapp->envoyer(
@@ -199,14 +215,16 @@ class DemandeController extends Controller
     }
 
 
-    // Le demandeur soumet la preuve après achat
-    public function soumettrePreuve(Request $request, Demande $demande)
+    // Le demandeur soumet la preuve après achat (ou la renvoie après un refus)
+    public function soumettrePreuve(Request $request, Demande $demande, WhatsappService $whatsapp)
     {
-        if ($demande->user_id !== $request->user()->id) {
+        if ($demande->user_id !== (int) $request->user()->id) {
             return response()->json(['message' => 'Accès non autorisé.'], 403);
         }
 
-        if (!in_array($demande->statut, ['acceptee', 'preuve_rejetee'])) {
+        $statutsOuverts = ['acceptee', 'preuve_rejetee'];
+
+        if (!in_array($demande->statut, $statutsOuverts)) {
             return response()->json(['message' => 'Cette demande ne peut pas encore recevoir de preuve.'], 422);
         }
 
@@ -217,28 +235,50 @@ class DemandeController extends Controller
 
         $chemin = $request->file('preuve')->store('preuves', 'public');
 
-        DB::transaction(function () use ($demande, $validated, $chemin, $request) {
-            $demande->update(['statut' => 'preuve_envoyee']);
+        if (!$chemin) {
+            return response()->json([
+                'message' => 'Le serveur n\'a pas pu enregistrer le fichier. Prévenez l\'administrateur (droits du dossier storage).',
+            ], 500);
+        }
 
-            $demande->preuve()->updateOrCreate(
-                ['demande_id' => $demande->id],
-                [
-                    'chemin_fichier' => $chemin,
-                    'montant_declare' => $validated['montant_reel'],
-                    'soumis_par' => $request->user()->id,
-                    'soumis_at' => now(),
-                    'statut' => 'en_attente_verification',
-                    // Nouvel envoi : on efface la trace du refus précédent
-                    'verifie_par' => null,
-                    'verifie_at' => null,
-                    'commentaire' => null,
-                ]
-            );
+        $enregistre = DB::transaction(function () use ($demande, $validated, $chemin, $request, $statutsOuverts) {
+            // Statut revérifié ici : un double clic ne crée pas deux justificatifs
+            $change = Demande::whereKey($demande->id)
+                ->whereIn('statut', $statutsOuverts)
+                ->update(['statut' => 'preuve_envoyee']);
+
+            if (!$change) {
+                return false;
+            }
+
+            // Un enregistrement par envoi : les justificatifs refusés restent dans l'historique
+            $demande->preuves()->create([
+                'chemin_fichier' => $chemin,
+                'montant_declare' => $validated['montant_reel'],
+                'soumis_par' => $request->user()->id,
+                'soumis_at' => now(),
+                'statut' => 'en_attente_verification',
+            ]);
+
+            return true;
         });
 
+        if (!$enregistre) {
+            Storage::disk('public')->delete($chemin);
 
+            return response()->json(['message' => 'Ce justificatif a déjà été envoyé.'], 422);
+        }
 
-        // Notifier le gestionnaire ici si besoin (TODO)
+        foreach (User::gestionnairesAPrevenir($demande->entreprise_id, $request->user()->id) as $gestionnaire) {
+            rescue(fn() => $gestionnaire->notify(new PreuveSoumiseNotification($demande->fresh())));
+
+            if ($gestionnaire->telephone_whatsapp) {
+                $whatsapp->envoyer(
+                    $gestionnaire->telephone_whatsapp,
+                    $demande->user->name . ' a envoyé un justificatif pour « ' . $demande->motif . ' ».'
+                );
+            }
+        }
 
         return response()->json([
             'message' => 'Preuve soumise avec succès.',
