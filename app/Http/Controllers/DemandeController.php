@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use App\Models\Demande;
 use App\Models\Depense;
 use App\Models\Caisse;
+use App\Models\Entreprise;
 use App\Models\User;
 use App\Notifications\NouvelleDemandeNotification;
 use App\Notifications\DemandeValideeNotification;
@@ -20,16 +21,6 @@ class DemandeController extends Controller
     // Le demandeur crée une nouvelle demande
     public function store(Request $request, WhatsappService $whatsapp)
     {
-        $demandeActive = Demande::where('user_id', $request->user()->id)
-            ->whereIn('statut', Demande::STATUTS_ACTIFS)
-            ->exists();
-
-        if ($demandeActive) {
-            return response()->json([
-                'message' => 'Vous avez déjà une demande active. Terminez-la avant d\'en créer une nouvelle.',
-            ], 422);
-        }
-
         $validated = $request->validate([
             'motif' => 'required|string|max:255',
             'montant_estime' => 'required|numeric|min:1',
@@ -38,9 +29,24 @@ class DemandeController extends Controller
 
         // Le gestionnaire tient les caisses des deux entreprises : il choisit laquelle.
         // Un employé reste toujours sur la sienne.
-        $entrepriseId = $request->user()->role === 'gestionnaire'
+        $estGestionnaire = $request->user()->role === 'gestionnaire';
+        $entrepriseId = $estGestionnaire
             ? ($validated['entreprise_id'] ?? $request->user()->entreprise_id)
             : $request->user()->entreprise_id;
+
+        // Une demande en cours par personne ; par entreprise pour le gestionnaire
+        $demandeActive = Demande::where('user_id', $request->user()->id)
+            ->whereIn('statut', Demande::STATUTS_ACTIFS)
+            ->when($estGestionnaire, fn($q) => $q->where('entreprise_id', $entrepriseId))
+            ->exists();
+
+        if ($demandeActive) {
+            return response()->json([
+                'message' => $estGestionnaire
+                    ? 'Vous avez déjà une demande en cours pour cette entreprise. Terminez-la avant d\'en créer une autre.'
+                    : 'Vous avez déjà une demande active. Terminez-la avant d\'en créer une nouvelle.',
+            ], 422);
+        }
 
         $demande = Demande::create([
             'user_id' => $request->user()->id,
@@ -74,7 +80,18 @@ class DemandeController extends Controller
             ->latest()
             ->paginate(10); // 10 demandes par page
 
-        return response()->json($demandes);
+        $enCours = Demande::where('user_id', $request->user()->id)
+            ->whereIn('statut', Demande::STATUTS_ACTIFS)
+            ->pluck('entreprise_id');
+
+        // Calculé ici : les demandes en cours ne sont pas forcément sur la page affichée
+        return response()->json($demandes->toArray() + [
+            'en_cours' => $enCours->count(),
+            'entreprises_en_cours' => $enCours->unique()->values(),
+            'peut_creer' => $request->user()->role === 'gestionnaire'
+                ? Entreprise::whereNotIn('id', $enCours)->exists()
+                : $enCours->isEmpty(),
+        ]);
     }
     // Le gestionnaire liste les demandes à traiter
     public function enAttente()

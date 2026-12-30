@@ -169,6 +169,24 @@ class ParcoursDemandeTest extends TestCase
         ])->assertCreated()->assertJsonPath('entreprise_id', $this->caisse->entreprise_id);
     }
 
+    public function test_la_secretaire_a_une_demande_en_cours_par_entreprise(): void
+    {
+        $da = Entreprise::create(['nom' => 'DA Digit All', 'slug' => 'da-digit-all']);
+        $demander = fn(int $entreprise) => $this->en($this->secretaire)->postJson('/api/demandes', [
+            'motif' => 'Achat', 'montant_estime' => 1000, 'entreprise_id' => $entreprise,
+        ]);
+
+        $demander($this->caisse->entreprise_id)->assertCreated();
+        $this->getJson('/api/demandes/mes-demandes')->assertJsonPath('peut_creer', true);
+        $demander($this->caisse->entreprise_id)->assertStatus(422);
+
+        $demander($da->id)->assertCreated();
+        $demander($da->id)->assertStatus(422);
+        $this->getJson('/api/demandes/mes-demandes')
+            ->assertJsonPath('peut_creer', false)
+            ->assertJsonPath('en_cours', 2);
+    }
+
     public function test_un_employe_ne_peut_pas_ouvrir_une_seconde_demande_tant_que_la_premiere_n_est_pas_justifiee(): void
     {
         $id = $this->demandeAcceptee($this->employe);
