@@ -143,6 +143,32 @@ class ParcoursDemandeTest extends TestCase
         $this->assertSame(97000.0, $this->solde());
     }
 
+    public function test_la_secretaire_choisit_l_entreprise_et_sa_caisse_est_utilisee(): void
+    {
+        $da = Entreprise::create(['nom' => 'DA Digit All', 'slug' => 'da-digit-all']);
+        $caisseDa = Caisse::create(['nom' => 'Caisse DA', 'entreprise_id' => $da->id, 'solde' => 50000]);
+        $this->secretaire->update(['entreprise_id' => $da->id]);
+
+        $id = $this->en($this->secretaire)->postJson('/api/demandes', [
+            'motif' => 'Achat', 'montant_estime' => 4000, 'entreprise_id' => $this->caisse->entreprise_id,
+        ])->assertCreated()->json('id');
+
+        $this->postJson("/api/demandes/{$id}/accepter", ['caisse_id' => $caisseDa->id])->assertStatus(422);
+        $this->postJson("/api/demandes/{$id}/accepter", ['caisse_id' => $this->caisse->id])->assertOk();
+
+        $this->assertEquals(96000, $this->caisse->fresh()->solde);
+        $this->assertEquals(50000, $caisseDa->fresh()->solde);
+    }
+
+    public function test_un_employe_reste_sur_sa_propre_entreprise(): void
+    {
+        $da = Entreprise::create(['nom' => 'DA Digit All', 'slug' => 'da-digit-all']);
+
+        $this->en($this->employe)->postJson('/api/demandes', [
+            'motif' => 'Achat', 'montant_estime' => 4000, 'entreprise_id' => $da->id,
+        ])->assertCreated()->assertJsonPath('entreprise_id', $this->caisse->entreprise_id);
+    }
+
     public function test_un_employe_ne_peut_pas_ouvrir_une_seconde_demande_tant_que_la_premiere_n_est_pas_justifiee(): void
     {
         $id = $this->demandeAcceptee($this->employe);

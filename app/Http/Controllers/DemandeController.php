@@ -33,11 +33,18 @@ class DemandeController extends Controller
         $validated = $request->validate([
             'motif' => 'required|string|max:255',
             'montant_estime' => 'required|numeric|min:1',
+            'entreprise_id' => 'nullable|integer|exists:entreprises,id',
         ]);
+
+        // Le gestionnaire tient les caisses des deux entreprises : il choisit laquelle.
+        // Un employé reste toujours sur la sienne.
+        $entrepriseId = $request->user()->role === 'gestionnaire'
+            ? ($validated['entreprise_id'] ?? $request->user()->entreprise_id)
+            : $request->user()->entreprise_id;
 
         $demande = Demande::create([
             'user_id' => $request->user()->id,
-            'entreprise_id' => $request->user()->entreprise_id,
+            'entreprise_id' => $entrepriseId,
             'motif' => $validated['motif'],
             'montant_estime' => $validated['montant_estime'],
             'statut' => 'en_attente',
